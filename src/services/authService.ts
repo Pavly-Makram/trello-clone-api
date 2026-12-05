@@ -147,6 +147,37 @@ export const refreshSession = async (
 };
 
 
+export const logoutSession = async (accessToken?: string, rawRefreshToken?: string) => {
+    // 1. لو معانا الـ Refresh Token في الكوكي، اقتل عيلته من Redis
+    if (rawRefreshToken) {
+        const tokenHash = hashToken(rawRefreshToken);
+        const rawData = await redis.get(`rt:${tokenHash}`);
+        if (rawData) {
+            const data: StoredRefreshToken = JSON.parse(rawData);
+            await revokeTokenFamily(data.familyId);
+        }
+    }
+
+    if (accessToken) {
+        try {
+            const decoded = jwt.verify(accessToken, ENV.JWT_SECRET, {
+                algorithms: ["HS256"],
+                issuer: ENV.JWT_ISSUER,
+                audience: ENV.JWT_AUDIENCE,
+            }) as jwt.JwtPayload;
+
+            const nowInSeconds = Math.floor(Date.now() / 1000);
+            const remainingSeconds = (decoded.exp || 0) - nowInSeconds;
+
+            if (decoded.jti && remainingSeconds > 0) {
+                await redis.setex(`bl:${decoded.jti}`, remainingSeconds, "1");
+            }
+        } catch {
+        }
+    }
+};
+
+
 /**
  * @description Register new user
  */
@@ -246,4 +277,7 @@ export const resetPassword = async (data: ResetPasswordInput) => {
     });
 
     await redis.del(`pwd-reset:${token}`);
+
+    const nowInSeconds = Math.floor(Date.now() / 1000);
+    await redis.setex(`user_revoked_at:${userId}`, 15 * 60, nowInSeconds.toString());
 };

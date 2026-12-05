@@ -1,15 +1,23 @@
 import { z } from "zod";
 
+const hexColorSchema = z
+  .string()
+  .trim()
+  .max(7)
+  .regex(/^#[0-9a-fA-F]{6}$/, "Color must be a valid hex code like #0079bf");
+
 export const createNewBoardSchema = z.object({
-  title: z.string().trim().min(3, "Title is too short !").max(100, "Title is too long !"),
-  description: z.string().trim().min(3, "Description is too short !").max(400, "Description is too long !").optional(),
-  color: z.string().trim().default("#0079bf"),
-});
+  title: z.string().trim().min(3).max(100),
+  description: z.string().trim().min(3).max(400).optional(),
+  color: hexColorSchema.default("#0079bf"),
+}).strict();
 
 export const updateBoardSchema = z.object({
-  title: z.string().trim().min(3, "Title is too short !").max(100, "Title is too long !").optional(),
-  description: z.string().trim().min(3, "Description is too short !").max(400, "Description is too long !").optional(),
-  color: z.string().trim().optional(),
+  title: z.string().trim().min(3).max(100).optional(),
+  description: z.string().trim().min(3).max(400).optional(),
+  color: hexColorSchema.optional(),
+}).strict().refine((data) => Object.keys(data).length > 0, {
+  message: "At least one field must be provided",
 });
 
 export const addBoardMemberSchema = z.object({

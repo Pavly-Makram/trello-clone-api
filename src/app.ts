@@ -15,6 +15,7 @@ import { swaggerSpec } from "./config/swagger";
 
 import logger from './middlewares/logger';
 import cors from 'cors';
+import { corsOptions } from "./config/cors";
 import helmet from 'helmet';
 
 
@@ -26,28 +27,60 @@ dotenv.config();
 
 const app: Application = express();
 
-app.use(express.json());
-app.use(cookieParser());
+// Reverse Proxy
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
 
+app.use(cors(corsOptions));
 
-// Security
-app.use(cors({
-    origin: ENV.CLIENT_URL, 
-    credentials: true,
-}));
+app.use(
+  helmet({
+    xFrameOptions: { action: "deny" },
 
-app.use(helmet({ contentSecurityPolicy: false, }));
+    strictTransportSecurity:
+      process.env.NODE_ENV === "production"
+        ? { maxAge: 31536000, includeSubDomains: true, preload: true }
+        : false,
 
-
-app.use(logger);
-
-
-// Swagger Documentation Route
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'none'"],
+      },
+    },
+  })
+);
 
 
 // Rate Limit
 app.use("/api", apiLimiter);
+
+app.use(express.json({ limit: "16kb" }));
+app.use(cookieParser());
+app.use(logger);
+
+if (process.env.NODE_ENV !== "production") {
+  app.use(
+    "/api-docs",
+    helmet.contentSecurityPolicy({
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", "data:"],
+      },
+    }),
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerSpec)
+  );
+}
+
+
+
 
 app.use("/api/auth", authRouter);
 app.use("/api/boards", boardRouter)

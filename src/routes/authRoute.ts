@@ -11,16 +11,18 @@ import {
   register, 
   forgotPassword, 
   resetPassword,
-  refresh
+  refresh,
+  logout
 } from "../controllers/authController";
-import { authLimiter , refreshLimiter } from "../middlewares/rateLimiter";
+import { authLimiter , refreshLimiter, loginRateLimitGuard, } from "../middlewares/rateLimiter";
 
 const router = Router();
 
 router.post("/register", authLimiter, validate({ body: registerSchema }), register);
-router.post("/login", authLimiter, validate({ body: loginSchema }), login);
+router.post("/login", loginRateLimitGuard , validate({ body: loginSchema }), login);
 router.post("/forgot-password", authLimiter, validate({ body: forgotPasswordSchema }), forgotPassword);
 router.post("/reset-password", authLimiter, validate({ body: resetPasswordSchema }), resetPassword);
 router.post("/refresh", refreshLimiter, refresh);
+router.post("/logout", logout);
 
 export default router;

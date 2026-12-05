@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import jwt, { JwtPayload } from "jsonwebtoken";
 import prisma from "../config/prisma";
 import { ENV } from "../config/env";
-
+import redis from "../config/redis"
 export interface UserPayload extends JwtPayload {
     id: number;
     email: string;
@@ -16,32 +16,46 @@ declare global {
     }
 }
 
-export function verifyToken(req: Request, res: Response, next: NextFunction) {
-    const authHeader = req.headers.authorization || (req.headers.token as string);
+export async function verifyToken(req: Request, res: Response, next: NextFunction) {
+    const authHeader = req.headers.authorization;
 
-    let token: string | undefined;
-
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-        token = authHeader.split(" ")[1];
-    } else if (authHeader) {
-        token = authHeader;
-    }
-
-    if (!token) {
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
         return res.status(401).json({ message: "Access denied. No token provided." });
     }
 
+    const token = authHeader.split(" ")[1];
+
+    let decoded: UserPayload;
     try {
-        const secret = ENV
-        const decoded = jwt.verify(token, secret.JWT_SECRET, {
+        decoded = jwt.verify(token, ENV.JWT_SECRET, {
             algorithms: ["HS256"],
-            issuer: secret.JWT_ISSUER,
-            audience: secret.JWT_AUDIENCE,
+            issuer: ENV.JWT_ISSUER,
+            audience: ENV.JWT_AUDIENCE,
         }) as UserPayload;
+    } catch (error) {
+        return res.status(401).json({ message: "Invalid or expired token." });
+    }
+
+    try {
+        
+        if (decoded.jti) {
+            const isBlacklisted = await redis.get(`bl:${decoded.jti}`);
+            if (isBlacklisted) {
+                return res.status(401).json({ message: "Token has been revoked. Please login again." });
+            }
+        }
+
+        // 2. فحص هل اليوزر غير باسوورده أو حذف حسابه بعد طباعة التوكن ده؟
+        const revokedAt = await redis.get(`user_revoked_at:${decoded.id}`);
+        if (revokedAt && decoded.iat && decoded.iat < Number(revokedAt)) {
+            return res.status(401).json({ message: "Session invalidated. Please login again." });
+        }
+
         req.user = decoded;
         next();
     } catch (error) {
-        return res.status(401).json({ message: "Invalid or expired token." });
+        console.error("Redis error in verifyToken:", error);
+        return res.status(500).json({ message: "Internal server error verifying session." });
     }
 }
 

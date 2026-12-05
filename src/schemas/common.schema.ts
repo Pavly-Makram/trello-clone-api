@@ -1,49 +1,75 @@
 import { z } from "zod";
 
-export const idParamSchema = z.object({
-  id: z.coerce.number().int().positive("ID must be a positive integer"),
-});
+export const safeIdSchema = z.coerce
+  .number()
+  .int("ID must be an integer")
+  .positive("ID must be a positive integer")
+  .max(2_147_483_647, "ID is out of range");
 
-export const doubleIdParamSchema = z.object({
-  id: z.coerce.number().int().positive("ID must be a positive integer"),
-  userId: z.coerce.number().int().positive("User id must be a positive integer"),
-});
+export const safePositionSchema = z.coerce
+  .number()
+  .finite("Position must be a finite number")
+  .positive("Position must be a positive number")
+  .max(1_000_000_000, "Position is too large");
+
+export const safeHttpUrlSchema = z
+  .string()
+  .trim()
+  .max(500, "URL is too long")
+  .url("Must be a valid URL")
+  .refine(
+    (val) => {
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "URL must start with http:// or https://" }
+  );
+
+// 4. Safe Email & Password
+export const safeEmailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254, "Email is too long")
+  .email("Invalid email format");
+
+export const safePasswordSchema = z
+  .string()
+  .min(6, "Password must be at least 6 characters")
+  .max(72, "Password cannot exceed 72 characters");
+
+export const idParamSchema = z.object({ id: safeIdSchema });
+export const doubleIdParamSchema = z.object({ id: safeIdSchema, userId: safeIdSchema });
 
 export const paginationQuerySchema = z.object({
-  page: z.coerce
-    .number()
-    .int("Page must be an integer")
-    .positive("Page must be greater than 0")
-    .default(1),
-  limit: z.coerce
-    .number()
-    .int("Limit must be an integer")
-    .positive("Limit must be greater than 0")
-    .max(100, "Limit cannot exceed 100")
-    .default(10),
+  page: z.coerce.number().int().positive().max(10_000, "Page too high").default(1),
+  limit: z.coerce.number().int().positive().max(100, "Limit cannot exceed 100").default(10),
 });
 
 export const searchUserQuerySchema = paginationQuerySchema.extend({
-  query: z.string().trim().optional(),
+  query: z.string().trim().max(100, "Search query too long").optional(),
 });
 
 export const getBoardsQuerySchema = paginationQuerySchema.extend({
-  title: z.string().trim().optional(),
+  title: z.string().trim().max(100, "Title filter too long").optional(),
   role: z.enum(["OWNER", "MEMBER"]).optional(),
 });
 
 export const getCardsQuerySchema = paginationQuerySchema.extend({
-  title: z.string().trim().optional(),
+  title: z.string().trim().max(100, "Title filter too long").optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
-  listId: z.coerce.number().int().positive("List id must be a positive integer").optional(),
-  userId: z.coerce.number().int().positive("User id must be a positive integer").optional(),
+  listId: safeIdSchema.optional(),
+  userId: safeIdSchema.optional(),
   dueDate: z.coerce.date().nullable().optional(),
-
 });
 
 export const getActivityBoardQuerySchema = paginationQuerySchema.extend({
-  action: z.string().trim().min(1, "Action must have at least length 1").max(300, "Action is too long !").optional(),
-  userId: z.coerce.number().int().positive("User id must be a positive integer").optional(),
+  action: z.string().trim().min(1).max(300).optional(),
+  userId: safeIdSchema.optional(),
 });
 
 

@@ -1,29 +1,27 @@
 import { z } from "zod";
+import { safeEmailSchema, safePasswordSchema, safeHttpUrlSchema } from "./common.schema";
 
 export const registerSchema = z.object({
-  email: z.string().trim().email("Invalid email format"),
-  username: z.string().trim().min(3, "Username must be at least 3 characters").max(30),
-  password: z.string().min(6, "Password must be at least 6 characters"),
-  avatar: z.string().url("Avatar must be a valid URL").optional(),
-});
+  email: safeEmailSchema,
+  username: z.string().trim().min(3).max(30).regex(/^[a-zA-Z0-9_]+$/, "Username can only contain letters, numbers, and underscores"),
+  password: safePasswordSchema,
+  avatar: safeHttpUrlSchema.optional(),
+}).strict();
 
 export const loginSchema = z.object({
-  email: z.string().email("Invalid email format"),
-  password: z.string().min(1, "Password is required"),
-});
-
+  email: safeEmailSchema,
+  password: z.string().min(1, "Password is required").max(72, "Password too long"),
+}).strict();
 
 export const forgotPasswordSchema = z.object({
-  email: z.string().trim().email("Invalid email format"),
-});
+  email: safeEmailSchema,
+}).strict();
 
 export const resetPasswordSchema = z.object({
-  token: z.string().trim().min(1, "Reset token is required"),
-  newPassword: z.string().min(6, "Password must be at least 6 characters"),
-});
+  token: z.string().trim().min(1, "Reset token is required").max(200, "Invalid token length"),
+  newPassword: safePasswordSchema,
+}).strict();
 
-
-// Types
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;

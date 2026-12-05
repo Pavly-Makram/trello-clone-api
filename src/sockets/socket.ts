@@ -2,15 +2,13 @@ import { Server as HttpServer } from "http";
 import { Server, Socket } from "socket.io";
 import { socketAuthMiddleware, AuthenticatedSocket } from "./socketAuth";
 import prisma from "../config/prisma";
+import {corsOptions} from "../config/cors";
 
 let io: Server | null = null;
 
 export const initSocket = (httpServer: HttpServer): Server => {
     io = new Server(httpServer, {
-        cors: {
-            origin: "*",
-            methods: ["GET", "POST", "PATCH", "DELETE"],
-        },
+        cors: corsOptions
     });
 
     io.use(socketAuthMiddleware);
@@ -86,9 +84,9 @@ export const getIO = (): Server => {
     if (!io) {
         return {
             to: () => ({
-                emit: () => {},
+                emit: () => { },
             }),
-            emit: () => {},
+            emit: () => { },
         } as any;
     }
     return io;
