@@ -11,7 +11,18 @@ const getJwtSecret = (): string => {
     return secret;
 };
 
+const getTotpEncryptionKey = (): Buffer => {
+    const hexKey = process.env.TOTP_ENCRYPTION_KEY;
+    if (!hexKey || !/^[0-9a-fA-F]{64}$/.test(hexKey)) {
+        throw new Error(
+            "FATAL SECURITY ERROR: TOTP_ENCRYPTION_KEY must be a 64-char hex string (32 bytes)!"
+        );
+    }
+    return Buffer.from(hexKey, "hex");
+};
+
 export const ENV = {
+    TOTP_ENCRYPTION_KEY: getTotpEncryptionKey(),
     JWT_SECRET: getJwtSecret(),
     JWT_ISSUER: process.env.JWT_ISSUER || "trello-todo-api",
     JWT_AUDIENCE: process.env.JWT_AUDIENCE || "trello-todo-client",

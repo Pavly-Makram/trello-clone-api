@@ -51,23 +51,27 @@ export const login = async (req: Request, res: Response) => {
   const keys = res.locals.loginLimitKeys;
 
   try {
-    const { user, accessToken, refreshToken } = await authService.login(req.body);
+    const result = await authService.login(req.body);
 
     if (keys) {
       await loginIpEmailLimiter.delete(keys.ipEmailKey).catch(() => {});
     }
 
-    res.cookie("refreshToken", refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    if (result.requires2FA) {
+      return res.status(200).json({
+        message: "2FA verification required",
+        requires2FA: true,
+        mfaTicket: result.mfaTicket,
+      });
+    }
+
+    setRefreshTokenCookie(res, result.refreshToken);
 
     return res.status(200).json({
       message: "Login successful",
-      accessToken,
-      user,
+      requires2FA: false,
+      accessToken: result.accessToken,
+      user: result.user,
     });
   } catch (err: any) {
     if (err?.statusCode === 401 && keys) {
@@ -78,9 +82,23 @@ export const login = async (req: Request, res: Response) => {
           : Promise.resolve(),
       ]);
     }
-
     throw err;
   }
+};
+
+export const verify2FALogin = async (req: Request, res: Response) => {
+    const { user, accessToken, refreshToken } = await authService.verifyTotpLogin(
+        req.body.mfaTicket,
+        req.body.code
+    );
+
+    setRefreshTokenCookie(res, refreshToken);
+
+    return res.status(200).json({
+        message: "Login successful",
+        accessToken,
+        user,
+    });
 };
 
 /**
@@ -104,6 +122,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
  * @method post
  * @access public
  */
+
 export const resetPassword = async (req: Request, res: Response) => {
     await authService.resetPassword(req.body);
 
@@ -151,4 +170,41 @@ export const logout = async (req: Request, res: Response) => {
     return res.status(200).json({
         message: "Logged out successfully",
     });
+};
+
+
+
+
+
+/**
+ * @description 2FA setup
+ * @route /api/auth/2fa/setup
+ * @method post
+ * @access public
+ */
+
+
+export const setup2FA = async (req: Request, res: Response) => {
+    const data = await authService.setupTotp(req.user!.id);
+    return res.status(200).json(data);
+};
+
+
+
+/**
+ * @description verify-setup 2FA
+ * @route /api/auth/2fa/verify-setup
+ * @method post
+ * @access public
+ */
+
+export const verify2FASetup = async (req: Request, res: Response) => {
+    await authService.verifyAndEnableTotp(req.user!.id, req.body.code);
+    return res.status(200).json({ message: "2FA enabled successfully" });
+};
+
+
+export const disable2FA = async (req: Request, res: Response) => {
+    await authService.disableTotp(req.user!.id, req.body.password, req.body.code);
+    return res.status(200).json({ message: "2FA disabled successfully" });
 };

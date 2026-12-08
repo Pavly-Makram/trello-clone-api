@@ -23,11 +23,11 @@ export const updateBoardSchema = z.object({
 export const addBoardMemberSchema = z.object({
   userId: z.coerce.number().int().positive("ID must be a positive integer"),
   role: z.enum(["MEMBER", "VIEWER", "ADMIN"]).default("MEMBER"),
-});
+}).strict();
 
 export const updateBoardMemberSchema = z.object({
   role: z.enum(["MEMBER", "VIEWER", "ADMIN"]),
-});
+}).strict();
 
 // Types
 export type CreateNewBoardInput = z.infer<typeof createNewBoardSchema>;

@@ -23,7 +23,7 @@ export const createNewCard = async (req: Request, res: Response) => {
  * @access public
  */
 export const getAllCards = async (req: Request, res: Response) => {
-    const cards = await cardService.getAllCards(req.query as any);
+    const cards = await cardService.getAllCards(req.query as any, req.user!.id);
 
     return res.status(200).json({
         message: "Cards retrieved successfully",

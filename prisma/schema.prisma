@@ -7,7 +7,6 @@ generator client {
   provider = "prisma-client-js"
 }
 
-
 enum BoardRole {
   ADMIN
   MEMBER
@@ -28,16 +27,23 @@ model User {
   email     String   @unique
   username  String
   password  String
-  avatar    String?  // Profile Image
+  avatar    String? // Profile Image
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+
+  // 2FA (TOTP) Fields
+  totpEnabled   Boolean        @default(false)
+  totpSecret    String? // Encrypted AES-256-GCM
+  lastTotpStep  Int? // لمنع الـ Replay Attack والـ Race Condition
+
+
   // relations
-  ownedBoards    Board[]         @relation("BoardOwner")
-  boardMembers   BoardMember[]
-  assignedCards  CardAssignee[]
-  comments       Comment[]
-  activities     ActivityLog[]
+  ownedBoards   Board[]        @relation("BoardOwner")
+  boardMembers  BoardMember[]
+  assignedCards CardAssignee[]
+  comments      Comment[]
+  activities    ActivityLog[]
 }
 
 model Board {
@@ -48,13 +54,12 @@ model Board {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  ownerId Int
+  owner   User @relation("BoardOwner", fields: [ownerId], references: [id], onDelete: Cascade)
 
-  ownerId     Int
-  owner       User     @relation("BoardOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-
-  members     BoardMember[]
-  lists       List[]
-  activities  ActivityLog[]
+  members    BoardMember[]
+  lists      List[]
+  activities ActivityLog[]
 }
 
 model BoardMember {
@@ -62,11 +67,11 @@ model BoardMember {
   role      BoardRole @default(MEMBER)
   createdAt DateTime  @default(now())
 
-  userId    Int
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  boardId   Int
-  board     Board     @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  boardId Int
+  board   Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
 
   // منع إضافة نفس المستخدم مرتين في نفس البورد
   @@unique([userId, boardId])
@@ -74,43 +79,43 @@ model BoardMember {
 
 model List {
   id        Int      @id @default(autoincrement())
-  title     String   
-  position  Float  
+  title     String
+  position  Float
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  boardId   Int
-  board     Board    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  boardId Int
+  board   Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
 
-  cards     Card[]
+  cards Card[]
 }
 
 model Card {
   id          Int       @id @default(autoincrement())
   title       String
   description String?
-  position    Float    
+  position    Float
   priority    Priority  @default(MEDIUM)
   dueDate     DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  listId      Int
-  list        List      @relation(fields: [listId], references: [id], onDelete: Cascade)
+  listId Int
+  list   List @relation(fields: [listId], references: [id], onDelete: Cascade)
 
-  assignees   CardAssignee[]
-  comments    Comment[]
-  activities  ActivityLog[]
+  assignees  CardAssignee[]
+  comments   Comment[]
+  activities ActivityLog[]
 }
 
 model CardAssignee {
-  id        Int      @id @default(autoincrement())
-  
-  cardId    Int
-  card      Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  id Int @id @default(autoincrement())
 
-  userId    Int
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cardId Int
+  card   Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([cardId, userId])
 }
@@ -121,26 +126,24 @@ model Comment {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  userId    Int
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  cardId    Int
-  card      Card     @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  cardId Int
+  card   Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
 }
-
-
 
 model ActivityLog {
   id        Int      @id @default(autoincrement())
-  action    String   
+  action    String
   createdAt DateTime @default(now())
 
-  boardId   Int
-  board     Board    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  boardId Int
+  board   Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
 
-  userId    Int
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  cardId    Int?
-  card      Card?    @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  cardId Int?
+  card   Card? @relation(fields: [cardId], references: [id], onDelete: SetNull)
 }

@@ -6,6 +6,10 @@ import redis from "../config/redis";
 import { ENV } from "../config/env";
 import { RegisterInput, LoginInput, ResetPasswordInput } from "../schemas/auth.schema";
 import { HttpError } from "../utils/HttpError";
+import * as OTPAuth from "otpauth";
+import QRCode from "qrcode";
+import { encryptSecret, decryptSecret } from "../utils/crypto";
+
 
 interface StoredRefreshToken {
     userId: number;
@@ -18,7 +22,8 @@ interface StoredRefreshToken {
 const ACCESS_TOKEN_TTL = "15m";
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 Days
 const RACE_GRACE_PERIOD_MS = 5000;
-
+const TOTP_ISSUER = "TrelloClone";
+const TOTP_PERIOD = 30;
 
 
 const generateAccessToken = (userId: number, email: string): string => {
@@ -148,7 +153,7 @@ export const refreshSession = async (
 
 
 export const logoutSession = async (accessToken?: string, rawRefreshToken?: string) => {
-    // 1. لو معانا الـ Refresh Token في الكوكي، اقتل عيلته من Redis
+
     if (rawRefreshToken) {
         const tokenHash = hashToken(rawRefreshToken);
         const rawData = await redis.get(`rt:${tokenHash}`);
@@ -176,6 +181,20 @@ export const logoutSession = async (accessToken?: string, rawRefreshToken?: stri
         }
     }
 };
+
+const createTotpInstance = (email: string, base32Secret: string) => {
+    return new OTPAuth.TOTP({
+        issuer: TOTP_ISSUER,
+        label: email,
+        algorithm: "SHA1",
+        digits: 6,
+        period: TOTP_PERIOD,
+        secret: OTPAuth.Secret.fromBase32(base32Secret),
+    });
+};
+
+const getCurrentTotpStep = () => Math.floor(Date.now() / 1000 / TOTP_PERIOD);
+
 
 
 /**
@@ -205,7 +224,7 @@ export const register = async (data: RegisterInput) => {
     });
 
     const { accessToken, refreshToken } = await createSession(user.id, user.email);
-    const { password: _, ...userWithoutPassword } = user;
+    const { password: _, totpSecret: __, ...userWithoutPassword } = user;
 
     return { user: userWithoutPassword, accessToken, refreshToken };
 };
@@ -213,27 +232,36 @@ export const register = async (data: RegisterInput) => {
 /**
  * @description Authenticate user login
  */
+
 export const login = async (data: LoginInput) => {
     const { email, password } = data;
 
-    const user = await prisma.user.findUnique({
-        where: { email },
-    });
-
-    if (!user) {
-        throw new HttpError(401, "Invalid email or password");
-    }
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user) throw new HttpError(401, "Invalid email or password");
 
     const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-        throw new HttpError(401, "Invalid email or password");
+    if (!isPasswordValid) throw new HttpError(401, "Invalid email or password");
+
+    const { password: _, totpSecret: __, ...safeUser } = user;
+
+    if (user.totpEnabled) {
+        const mfaTicket = crypto.randomBytes(32).toString("hex");
+        await redis.setex(`mfa_ticket:${mfaTicket}`, 300, user.id.toString());
+
+        return {
+            requires2FA: true as const,
+            mfaTicket,
+        };
     }
 
     const { accessToken, refreshToken } = await createSession(user.id, user.email);
 
-    const { password: _, ...userWithoutPassword } = user;
-
-    return { user: userWithoutPassword, accessToken, refreshToken };
+    return {
+        requires2FA: false as const,
+        user: safeUser,
+        accessToken,
+        refreshToken,
+    };
 };
 
 
@@ -260,10 +288,11 @@ export const forgotPassword = async (email: string) => {
 /**
  * @description Reset user password with token
  */
+
 export const resetPassword = async (data: ResetPasswordInput) => {
     const { token, newPassword } = data;
 
-    const userId = await redis.get(`pwd-reset:${token}`);
+    const userId = await redis.getdel(`pwd-reset:${token}`);
     if (!userId) {
         throw new HttpError(400, "Invalid or expired password reset token");
     }
@@ -276,8 +305,142 @@ export const resetPassword = async (data: ResetPasswordInput) => {
         data: { password: hashedPassword },
     });
 
-    await redis.del(`pwd-reset:${token}`);
-
     const nowInSeconds = Math.floor(Date.now() / 1000);
     await redis.setex(`user_revoked_at:${userId}`, 15 * 60, nowInSeconds.toString());
+};
+
+
+export const setupTotp = async (userId: number) => {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new HttpError(404, "User not found");
+    if (user.totpEnabled) throw new HttpError(400, "2FA is already enabled");
+
+    const secret = new OTPAuth.Secret({ size: 20 });
+    const totp = createTotpInstance(user.email, secret.base32);
+
+    await redis.setex(`totp_setup:${userId}`, 600, secret.base32);
+
+    const otpauthUri = totp.toString();
+    const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri);
+
+    return {
+        qrCodeDataUrl,            
+        manualEntryKey: secret.base32,
+    };
+};
+
+
+export const verifyAndEnableTotp = async (userId: number, code: string) => {
+    const pendingSecret = await redis.get(`totp_setup:${userId}`);
+    if (!pendingSecret) {
+        throw new HttpError(400, "2FA setup expired or not initiated. Please start again.");
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new HttpError(404, "User not found");
+
+    const totp = createTotpInstance(user.email, pendingSecret);
+    const delta = totp.validate({ token: code, window: 1 });
+
+    if (delta === null) {
+        throw new HttpError(400, "Invalid 2FA verification code");
+    }
+
+    const matchedStep = getCurrentTotpStep() + delta;
+    const encryptedSecret = encryptSecret(pendingSecret);
+
+    await prisma.user.update({
+        where: { id: userId },
+        data: {
+            totpEnabled: true,
+            totpSecret: encryptedSecret,
+            lastTotpStep: matchedStep,
+        },
+    });
+
+    await redis.del(`totp_setup:${userId}`);
+};
+
+
+export const verifyTotpLogin = async (mfaTicket: string, code: string) => {
+    const ticketKey = `mfa_ticket:${mfaTicket}`;
+    const attemptsKey = `mfa_attempts:${mfaTicket}`;
+
+    const userIdStr = await redis.get(ticketKey);
+    if (!userIdStr) {
+        throw new HttpError(401, "Invalid or expired 2FA session. Please login again.");
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: Number(userIdStr) } });
+    if (!user || !user.totpEnabled || !user.totpSecret) {
+        await redis.del(ticketKey);
+        throw new HttpError(401, "2FA is not properly configured for this account.");
+    }
+
+    const plainSecret = decryptSecret(user.totpSecret);
+    const totp = createTotpInstance(user.email, plainSecret);
+    const delta = totp.validate({ token: code, window: 1 });
+
+    if (delta === null) {
+        const attempts = await redis.incr(attemptsKey);
+        if (attempts === 1) await redis.expire(attemptsKey, 300);
+
+        if (attempts >= 5) {
+            await redis.del(ticketKey, attemptsKey);
+            throw new HttpError(429, "Too many invalid 2FA codes. Please login again.");
+        }
+        throw new HttpError(401, "Invalid 2FA code");
+    }
+
+    const matchedStep = getCurrentTotpStep() + delta;
+
+    const updated = await prisma.user.updateMany({
+        where: {
+            id: user.id,
+            OR: [
+                { lastTotpStep: null },
+                { lastTotpStep: { lt: matchedStep } },
+            ],
+        },
+        data: { lastTotpStep: matchedStep },
+    });
+
+    if (updated.count === 0) {
+        throw new HttpError(401, "This 2FA code has already been used. Wait for the next code.");
+    }
+
+    await redis.del(ticketKey, attemptsKey);
+
+    const { accessToken, refreshToken } = await createSession(user.id, user.email);
+    const { password: _, totpSecret: __, ...safeUser } = user;
+
+    return { user: safeUser, accessToken, refreshToken };
+};
+
+
+
+
+export const disableTotp = async (userId: number, password: string, code: string) => {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new HttpError(404, "User not found");
+    if (!user.totpEnabled || !user.totpSecret) {
+        throw new HttpError(400, "2FA is not enabled");
+    }
+
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) throw new HttpError(401, "Invalid password");
+
+    const plainSecret = decryptSecret(user.totpSecret);
+    const totp = createTotpInstance(user.email, plainSecret);
+    const delta = totp.validate({ token: code, window: 1 });
+    if (delta === null) throw new HttpError(401, "Invalid 2FA code");
+
+    await prisma.user.update({
+        where: { id: userId },
+        data: {
+            totpEnabled: false,
+            totpSecret: null,
+            lastTotpStep: null,
+        },
+    });
 };

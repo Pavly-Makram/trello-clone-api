@@ -3,7 +3,7 @@ import prisma from "../config/prisma";
 
 export type BoardRole = "OWNER" | "ADMIN" | "MEMBER" | "VIEWER";
 
-export function verifyBoardAccess(requiredRole: BoardRole = "MEMBER") {
+export function verifyBoardAccess(requiredRole: BoardRole = "VIEWER") {
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const userId = req.user!.id;
@@ -41,7 +41,9 @@ export function verifyBoardAccess(requiredRole: BoardRole = "MEMBER") {
             if (!member) {
                 return res.status(403).json({ message: "You are not a member of this board" });
             }
-
+            if (requiredRole === "MEMBER" && member.role === "VIEWER") {
+                return res.status(403).json({ message: "Action not allowed for viewers" });
+            }
             if (requiredRole === "ADMIN" && member.role !== "ADMIN") {
                 return res.status(403).json({ message: "Requires Board Admin privilege" });
             }
@@ -54,7 +56,7 @@ export function verifyBoardAccess(requiredRole: BoardRole = "MEMBER") {
     };
 }
 
-export function verifyListAccess(requiredRole: BoardRole = "MEMBER") {
+export function verifyListAccess(requiredRole: BoardRole = "VIEWER") {
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const userId = req.user!.id;
@@ -108,7 +110,7 @@ export function verifyListAccess(requiredRole: BoardRole = "MEMBER") {
     };
 }
 
-export function verifyCardAccess(requiredRole: BoardRole = "MEMBER") {
+export function verifyCardAccess(requiredRole: BoardRole = "VIEWER") {
     return async (req: Request, res: Response, next: NextFunction) => {
         try {
             const userId = req.user!.id;

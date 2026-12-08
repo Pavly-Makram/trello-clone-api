@@ -39,10 +39,18 @@ export const createNewCard = async (data: CreateNewCardInput, userId: number) =>
 /**
  * @description Get all cards based on filters
  */
-export const getAllCards = async (data: GetCardsQueryInput) => {
+export const getAllCards = async (data: GetCardsQueryInput , userIdToken:number) => {
     const { title, priority, listId, userId, dueDate } = data;
-    const whereCondition: any = {};
-
+    const whereCondition: any = {
+        list: {
+            board: {
+                OR: [
+                    { ownerId: userIdToken },
+                    { members: { some: { userId: userIdToken } } },
+                ],
+            },
+        },
+    }
     if (title) {
         whereCondition.title = { contains: String(title) };
     }
