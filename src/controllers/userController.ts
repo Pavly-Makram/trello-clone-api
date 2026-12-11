@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import * as userService from "../services/userService";
-
+import { clearRefreshTokenCookie } from "./authController";
+import { clearCsrfCookie } from "../middlewares/csrf";
 /**
  * @description Get User Profile
  * @route /api/users/profile
@@ -37,8 +38,17 @@ export const updateUserProfile = async (req: Request, res: Response) => {
  * @method delete
  * @access public
  */
+
 export const deleteUserProfile = async (req: Request, res: Response) => {
-    await userService.deleteUserProfile(req.user!.id);
+    const authHeader = req.headers.authorization;
+    const accessToken = authHeader?.startsWith("Bearer ")
+        ? authHeader.split(" ")[1]
+        : undefined;
+
+    await userService.deleteUserProfile(req.user!.id, accessToken);
+
+    clearRefreshTokenCookie(res);
+    clearCsrfCookie(res);
 
     return res.status(200).json({
         message: "User Profile deleted successfully",

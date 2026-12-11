@@ -1,4 +1,7 @@
 import { z } from "zod";
+const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const DANGEROUS_URI_REGEX = /\b(?:javascript|vbscript)\s{0,10}:|data\s{0,10}:\s{0,10}text\/html/i;
+
 
 export const safeIdSchema = z.coerce
   .number()
@@ -72,6 +75,17 @@ export const getActivityBoardQuerySchema = paginationQuerySchema.extend({
   userId: safeIdSchema.optional(),
 });
 
+export const safeTextSchema = (min: number, max: number, fieldName: string = "Text") =>
+  z.string()
+    .trim()
+    .min(min, `${fieldName} must be at least ${min} characters`)
+    .max(max, `${fieldName} cannot exceed ${max} characters`)
+    .refine((val) => !CONTROL_CHARS_REGEX.test(val), {
+      message: `${fieldName} contains invalid control characters`,
+    })
+    .refine((val) => !DANGEROUS_URI_REGEX.test(val.replace(/[\t\r\n]+/g, "")), {
+      message: `${fieldName} contains unsafe URI scheme`,
+    });
 
 export type IdParamInput = z.infer<typeof idParamSchema>;
 export type DoubleIdParamInput = z.infer<typeof doubleIdParamSchema>;

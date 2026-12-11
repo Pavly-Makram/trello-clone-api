@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { safeTextSchema , safeIdSchema } from "./common.schema";
+
 
 const hexColorSchema = z
   .string()
@@ -7,21 +9,21 @@ const hexColorSchema = z
   .regex(/^#[0-9a-fA-F]{6}$/, "Color must be a valid hex code like #0079bf");
 
 export const createNewBoardSchema = z.object({
-  title: z.string().trim().min(3).max(100),
-  description: z.string().trim().min(3).max(400).optional(),
+  title: safeTextSchema(3, 100, "Title"),
+  description: safeTextSchema(3, 400, "Description").optional(),
   color: hexColorSchema.default("#0079bf"),
 }).strict();
 
 export const updateBoardSchema = z.object({
-  title: z.string().trim().min(3).max(100).optional(),
-  description: z.string().trim().min(3).max(400).optional(),
+  title: safeTextSchema(3, 100, "Title").optional(),
+  description: safeTextSchema(3, 400, "Description").optional(),
   color: hexColorSchema.optional(),
 }).strict().refine((data) => Object.keys(data).length > 0, {
   message: "At least one field must be provided",
 });
 
 export const addBoardMemberSchema = z.object({
-  userId: z.coerce.number().int().positive("ID must be a positive integer"),
+  userId: safeIdSchema,
   role: z.enum(["MEMBER", "VIEWER", "ADMIN"]).default("MEMBER"),
 }).strict();
 

@@ -1,9 +1,8 @@
+import { ENV } from './config/env';
 import http from 'http';
-import dotenv from 'dotenv';
 import app from '../src/app';
 import { initSocket } from "./sockets/socket";
 
-dotenv.config();
 
 const PORT = process.env.PORT || 5001;
 
@@ -18,5 +17,5 @@ server.requestTimeout = 20_000;
 initSocket(server);
 
 server.listen(PORT, () => {
-  console.log(`🚀 Server is running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+  console.log(`🚀 Server is running in ${ENV.NODE_ENV} mode on port ${PORT}`);
 });

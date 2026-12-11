@@ -1,7 +1,7 @@
-// src/config/redis.ts
 import Redis from "ioredis";
+import { ENV } from "./env";
 
-const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379");
+const redis = new Redis(ENV.REDIS_URL);
 
 redis.on("connect", () => {
     console.log("⚡ Redis client connected successfully");

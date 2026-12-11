@@ -66,12 +66,26 @@ const createSession = async (userId: number, email: string) => {
     await redis.sadd(`rt_family:${familyId}`, tokenHash);
     await redis.expire(`rt_family:${familyId}`, REFRESH_TOKEN_TTL_SECONDS);
 
+    await redis.sadd(`user_families:${userId}`, familyId);
+    await redis.expire(`user_families:${userId}`, REFRESH_TOKEN_TTL_SECONDS);
+
     return { accessToken, refreshToken };
+};
+
+export const revokeAllUserSessions = async (userId: number) => {
+    const userFamiliesKey = `user_families:${userId}`;
+    const familyIds = await redis.smembers(userFamiliesKey);
+
+    for (const familyId of familyIds) {
+        await revokeTokenFamily(familyId);
+    }
+
+    await redis.del(userFamiliesKey);
 };
 
 const revokeTokenFamily = async (familyId: string) => {
     const familyKey = `rt_family:${familyId}`;
-    
+
     const tokenHashes = await redis.smembers(familyKey);
 
     if (tokenHashes.length > 0) {
@@ -107,6 +121,15 @@ export const refreshSession = async (
         }
 
         const data: StoredRefreshToken = JSON.parse(rawData);
+        const userExists = await prisma.user.findUnique({
+            where: { id: data.userId },
+            select: { id: true },
+        });
+
+        if (!userExists) {
+            await revokeTokenFamily(data.familyId);
+            throw new HttpError(401, "Account no longer exists");
+        }
 
         if (data.status === "USED") {
             const isWithinGracePeriod =
@@ -307,6 +330,8 @@ export const resetPassword = async (data: ResetPasswordInput) => {
 
     const nowInSeconds = Math.floor(Date.now() / 1000);
     await redis.setex(`user_revoked_at:${userId}`, 15 * 60, nowInSeconds.toString());
+    await revokeAllUserSessions(Number(userId));
+
 };
 
 
@@ -324,7 +349,7 @@ export const setupTotp = async (userId: number) => {
     const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri);
 
     return {
-        qrCodeDataUrl,            
+        qrCodeDataUrl,
         manualEntryKey: secret.base32,
     };
 };

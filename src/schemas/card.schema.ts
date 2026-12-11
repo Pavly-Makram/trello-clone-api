@@ -1,11 +1,10 @@
 import { z } from "zod";
-import { safeIdSchema, safePositionSchema } from "./common.schema";
-
+import { safeIdSchema, safePositionSchema, safeTextSchema } from "./common.schema";
 
 
 export const createNewCardSchema = z.object({
-  title: z.string().trim().min(3, "Title is too short !").max(100, "Title is too long !"),
-  description: z.string().trim().min(3, "Description is too short !").max(400, "Description is too long !").optional(),
+  title: safeTextSchema(3, 100, "Title"),
+  description: safeTextSchema(3, 400, "Description").optional(),
   position: safePositionSchema,
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).default("MEDIUM"),
   listId: safeIdSchema,
@@ -15,8 +14,8 @@ export const createNewCardSchema = z.object({
 
 
 export const updateCardSchema = z.object({
-  title: z.string().trim().min(3, "Title is too short !").max(100, "Title is too long !").optional(),
-  description: z.string().trim().min(3, "Description is too short !").max(400, "Description is too long !").optional(),
+  title: safeTextSchema(3, 100, "Title").optional(),
+  description: safeTextSchema(3, 400, "Description").optional(),
   position: safePositionSchema.optional(),
   priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
   dueDate: z.coerce.date().nullable().optional(),

@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { safeIdSchema } from "./common.schema";
+import { safeIdSchema, safeTextSchema } from "./common.schema";
 
 
 export const createActivitySchema = z.object({
-  action: z.string().trim().min(1, "Action must have at least length 1").max(300, "Action is too long !"),
+  action: safeTextSchema(1, 300, "Action"),
   boardId: safeIdSchema,
   cardId: safeIdSchema.optional(),
 }).strict();

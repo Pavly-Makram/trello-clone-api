@@ -1,3 +1,4 @@
+import { ENV } from './config/env';
 import express, { Application } from 'express';
 import { NotFound, errorHandler } from './middlewares/errors';
 import { apiLimiter } from "./middlewares/rateLimiter";
@@ -20,7 +21,6 @@ import helmet from 'helmet';
 
 
 import cookieParser from 'cookie-parser';
-import { ENV } from './config/env';
 
 
 dotenv.config();

@@ -2,6 +2,8 @@ import prisma from "../config/prisma";
 import * as cacheService from "./cacheService";
 import { Prisma } from "@prisma/client";
 import { UpdateUserProfileInput } from "../schemas";
+import redis from "../config/redis";
+import { logoutSession, revokeAllUserSessions } from "./authService";
 
 const CACHE_TTL = 3600;
 const getProfileCacheKey = (userId: number) => `user:profile:${userId}`;
@@ -55,12 +57,20 @@ export const updateUserProfile = async (userId: number, data: UpdateUserProfileI
     return user;
 };
 
-export const deleteUserProfile = async (userId: number) => {
+export const deleteUserProfile = async (userId: number, accessToken?: string) => {
     const user = await prisma.user.delete({
         where: { id: userId },
     });
 
     await cacheService.deleteCache(getProfileCacheKey(userId));
+
+    const revokeTimestamp = Math.floor(Date.now() / 1000) + 1;
+    await redis.setex(`user_revoked_at:${userId}`, 15 * 60, revokeTimestamp.toString());
+    await revokeAllUserSessions(userId);
+
+    if (accessToken) {
+        await logoutSession(accessToken);
+    }
 
     return user;
 };
