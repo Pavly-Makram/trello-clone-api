@@ -21,11 +21,23 @@ const getTotpEncryptionKey = (): Buffer => {
     return Buffer.from(hexKey, "hex");
 };
 
+
+const getPasswordPepper = (): Buffer => {
+    const hexKey = process.env.PASSWORD_PEPPER;
+    if (!hexKey || !/^[0-9a-fA-F]{64}$/.test(hexKey)) {
+        throw new Error(
+            "FATAL SECURITY ERROR: PASSWORD_PEPPER must be a 64-char hex string (32 bytes)!"
+        );
+    }
+    return Buffer.from(hexKey, "hex");
+};
+
 export const ENV = {
     PORT: Number(process.env.PORT) || 5001,
     NODE_ENV: process.env.NODE_ENV || "development",
     REDIS_URL: process.env.REDIS_URL || "redis://localhost:6379",
     TOTP_ENCRYPTION_KEY: getTotpEncryptionKey(),
+    PASSWORD_PEPPER: getPasswordPepper(),
     JWT_SECRET: getJwtSecret(),
     JWT_ISSUER: process.env.JWT_ISSUER || "trello-todo-api",
     JWT_AUDIENCE: process.env.JWT_AUDIENCE || "trello-todo-client",

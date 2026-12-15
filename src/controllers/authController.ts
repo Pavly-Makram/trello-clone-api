@@ -4,6 +4,8 @@ import { ENV } from "../config/env";
 import { HttpError } from "../utils/HttpError";
 import { loginIpEmailLimiter, loginEmailBotnetLimiter } from "../middlewares/rateLimiter";
 import { generateAndSetCsrfCookie, clearCsrfCookie } from "../middlewares/csrf";
+import { getAuditContext } from "../utils/auditLogger";
+
 const REFRESH_COOKIE_NAME = "refreshToken";
 const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 Days
 
@@ -21,15 +23,11 @@ const setRefreshTokenCookie = (res: Response, refreshToken: string) => {
     });
 };
 
-
-/**
- * @description Register User
- * @route /api/auth/register
- * @method post
- * @access public
- */
 export const register = async (req: Request, res: Response) => {
-    const { user, accessToken, refreshToken } = await authService.register(req.body);
+    const { user, accessToken, refreshToken } = await authService.register(
+        req.body,
+        getAuditContext(req)
+    );
 
     setRefreshTokenCookie(res, refreshToken);
     const csrfToken = generateAndSetCsrfCookie(res);
@@ -42,21 +40,14 @@ export const register = async (req: Request, res: Response) => {
     });
 };
 
-/**
- * @description Login User
- * @route /api/auth/login
- * @method post
- * @access public
- */
-
 export const login = async (req: Request, res: Response) => {
     const keys = res.locals.loginLimitKeys;
 
     try {
-        const result = await authService.login(req.body);
+        const result = await authService.login(req.body, getAuditContext(req));
 
         if (keys) {
-            await loginIpEmailLimiter.delete(keys.ipEmailKey).catch(() => { });
+            await loginIpEmailLimiter.delete(keys.ipEmailKey).catch(() => {});
         }
 
         if (result.requires2FA) {
@@ -80,9 +71,9 @@ export const login = async (req: Request, res: Response) => {
     } catch (err: any) {
         if (err?.statusCode === 401 && keys) {
             await Promise.all([
-                loginIpEmailLimiter.consume(keys.ipEmailKey).catch(() => { }),
+                loginIpEmailLimiter.consume(keys.ipEmailKey).catch(() => {}),
                 keys.email
-                    ? loginEmailBotnetLimiter.consume(keys.email).catch(() => { })
+                    ? loginEmailBotnetLimiter.consume(keys.email).catch(() => {})
                     : Promise.resolve(),
             ]);
         }
@@ -93,7 +84,8 @@ export const login = async (req: Request, res: Response) => {
 export const verify2FALogin = async (req: Request, res: Response) => {
     const { user, accessToken, refreshToken } = await authService.verifyTotpLogin(
         req.body.mfaTicket,
-        req.body.code
+        req.body.code,
+        getAuditContext(req)
     );
 
     setRefreshTokenCookie(res, refreshToken);
@@ -107,14 +99,11 @@ export const verify2FALogin = async (req: Request, res: Response) => {
     });
 };
 
-/**
- * @description Forgot Password
- * @route /api/auth/forgot-password
- * @method post
- * @access public
- */
 export const forgotPassword = async (req: Request, res: Response) => {
-    const { devResetToken } = await authService.forgotPassword(req.body.email);
+    const { devResetToken } = await authService.forgotPassword(
+        req.body.email,
+        getAuditContext(req)
+    );
 
     return res.status(200).json({
         message: "If that email is registered, a password reset token has been sent.",
@@ -122,21 +111,13 @@ export const forgotPassword = async (req: Request, res: Response) => {
     });
 };
 
-/**
- * @description Reset Password
- * @route /api/auth/reset-password
- * @method post
- * @access public
- */
-
 export const resetPassword = async (req: Request, res: Response) => {
-    await authService.resetPassword(req.body);
+    await authService.resetPassword(req.body, getAuditContext(req));
 
     return res.status(200).json({
         message: "Password has been reset successfully. You can now login.",
     });
 };
-
 
 export const refresh = async (req: Request, res: Response) => {
     const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
@@ -146,7 +127,11 @@ export const refresh = async (req: Request, res: Response) => {
     }
 
     try {
-        const result = await authService.refreshSession(refreshToken);
+        const result = await authService.refreshSession(
+            refreshToken,
+            0,
+            getAuditContext(req)
+        );
 
         if (result.refreshToken) {
             setRefreshTokenCookie(res, result.refreshToken);
@@ -161,7 +146,6 @@ export const refresh = async (req: Request, res: Response) => {
     }
 };
 
-
 export const logout = async (req: Request, res: Response) => {
     const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
     const authHeader = req.headers.authorization;
@@ -169,7 +153,7 @@ export const logout = async (req: Request, res: Response) => {
         ? authHeader.split(" ")[1]
         : undefined;
 
-    await authService.logoutSession(accessToken, refreshToken);
+    await authService.logoutSession(accessToken, refreshToken, getAuditContext(req));
 
     clearRefreshTokenCookie(res);
     clearCsrfCookie(res);
@@ -179,43 +163,29 @@ export const logout = async (req: Request, res: Response) => {
     });
 };
 
-
-
-
-
-/**
- * @description 2FA setup
- * @route /api/auth/2fa/setup
- * @method post
- * @access public
- */
-
-
 export const setup2FA = async (req: Request, res: Response) => {
-    const data = await authService.setupTotp(req.user!.id);
+    const data = await authService.setupTotp(req.user!.id, getAuditContext(req));
     return res.status(200).json(data);
 };
 
-
-
-/**
- * @description verify-setup 2FA
- * @route /api/auth/2fa/verify-setup
- * @method post
- * @access public
- */
-
 export const verify2FASetup = async (req: Request, res: Response) => {
-    await authService.verifyAndEnableTotp(req.user!.id, req.body.code);
+    await authService.verifyAndEnableTotp(
+        req.user!.id,
+        req.body.code,
+        getAuditContext(req)
+    );
     return res.status(200).json({ message: "2FA enabled successfully" });
 };
 
-
 export const disable2FA = async (req: Request, res: Response) => {
-    await authService.disableTotp(req.user!.id, req.body.password, req.body.code);
+    await authService.disableTotp(
+        req.user!.id,
+        req.body.password,
+        req.body.code,
+        getAuditContext(req)
+    );
     return res.status(200).json({ message: "2FA disabled successfully" });
 };
-
 
 export const getCsrfToken = (req: Request, res: Response) => {
     const csrfToken = generateAndSetCsrfCookie(res);

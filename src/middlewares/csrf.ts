@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { Request, Response, NextFunction } from "express";
 import { ENV } from "../config/env";
 import { HttpError } from "../utils/HttpError";
+import { getAuditContext, logSecurityEvent } from "../utils/auditLogger";
 
 export const CSRF_COOKIE_NAME = "csrfToken";
 export const CSRF_HEADER_NAME = "x-csrf-token";
@@ -40,9 +41,9 @@ export const generateAndSetCsrfCookie = (res: Response): string => {
     const signedToken = signToken(rawToken);
 
     res.cookie(CSRF_COOKIE_NAME, signedToken, {
-        httpOnly: false, 
+        httpOnly: false,
         secure: ENV.IS_PROD,
-        sameSite: "strict", 
+        sameSite: "strict",
         path: "/",
         maxAge: 7 * 24 * 60 * 60 * 1000,
     });
@@ -60,6 +61,12 @@ export const verifyCsrf = (req: Request, res: Response, next: NextFunction) => {
         !cookieToken ||
         !headerToken
     ) {
+        logSecurityEvent({
+            event: "CSRF_VALIDATION_FAILED",
+            severity: "HIGH",
+            ...getAuditContext(req),
+            reason: "CSRF token missing",
+        });
         return next(new HttpError(403, "CSRF token missing"));
     }
 
@@ -71,6 +78,12 @@ export const verifyCsrf = (req: Request, res: Response, next: NextFunction) => {
         !crypto.timingSafeEqual(cookieBuf, headerBuf) ||
         !verifySignedToken(cookieToken)
     ) {
+        logSecurityEvent({
+            event: "CSRF_VALIDATION_FAILED",
+            severity: "HIGH",
+            ...getAuditContext(req),
+            reason: "Invalid or tampered CSRF token",
+        });
         return next(new HttpError(403, "Invalid CSRF token"));
     }
 

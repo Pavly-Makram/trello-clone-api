@@ -1,4 +1,9 @@
-import bcrypt from "bcryptjs";
+import {
+    hashPassword,
+    verifyPassword,
+    needsPasswordRehash,
+    verifyDummyPassword,
+} from "../utils/password";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import prisma from "../config/prisma";
@@ -9,7 +14,7 @@ import { HttpError } from "../utils/HttpError";
 import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { encryptSecret, decryptSecret } from "../utils/crypto";
-
+import { AuditContext, logSecurityEvent } from "../utils/auditLogger";
 
 interface StoredRefreshToken {
     userId: number;
@@ -24,7 +29,6 @@ const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 Days
 const RACE_GRACE_PERIOD_MS = 5000;
 const TOTP_ISSUER = "TrelloClone";
 const TOTP_PERIOD = 30;
-
 
 const generateAccessToken = (userId: number, email: string): string => {
     const secret = ENV;
@@ -42,7 +46,6 @@ const hashToken = (token: string): string => {
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 
 const createSession = async (userId: number, email: string) => {
     const accessToken = generateAccessToken(userId, email);
@@ -85,7 +88,6 @@ export const revokeAllUserSessions = async (userId: number) => {
 
 const revokeTokenFamily = async (familyId: string) => {
     const familyKey = `rt_family:${familyId}`;
-
     const tokenHashes = await redis.smembers(familyKey);
 
     if (tokenHashes.length > 0) {
@@ -96,10 +98,10 @@ const revokeTokenFamily = async (familyId: string) => {
     await redis.del(familyKey);
 };
 
-
 export const refreshSession = async (
     rawRefreshToken: string,
-    retryCount = 0
+    retryCount = 0,
+    ctx?: AuditContext
 ): Promise<{ accessToken: string; refreshToken?: string }> => {
     const tokenHash = hashToken(rawRefreshToken);
     const lockKey = `lock:rt:${tokenHash}`;
@@ -109,7 +111,7 @@ export const refreshSession = async (
     if (!acquiredLock) {
         if (retryCount < 3) {
             await sleep(150);
-            return refreshSession(rawRefreshToken, retryCount + 1);
+            return refreshSession(rawRefreshToken, retryCount + 1, ctx);
         }
         throw new HttpError(409, "Concurrent refresh in progress. Please retry.");
     }
@@ -140,6 +142,15 @@ export const refreshSession = async (
                 return { accessToken };
             }
 
+            logSecurityEvent({
+                event: "TOKEN_REFRESH_REUSE_DETECTED",
+                severity: "CRITICAL",
+                ...ctx,
+                userId: data.userId,
+                reason: "Used refresh token replayed outside grace period",
+                metadata: { familyId: data.familyId },
+            });
+
             await revokeTokenFamily(data.familyId);
             throw new HttpError(401, "Refresh token reuse detected. Session revoked.");
         }
@@ -164,7 +175,11 @@ export const refreshSession = async (
             status: "ACTIVE",
         };
 
-        await redis.setex(`rt:${newTokenHash}`, REFRESH_TOKEN_TTL_SECONDS, JSON.stringify(newPayload));
+        await redis.setex(
+            `rt:${newTokenHash}`,
+            REFRESH_TOKEN_TTL_SECONDS,
+            JSON.stringify(newPayload)
+        );
         await redis.sadd(`rt_family:${data.familyId}`, newTokenHash);
         await redis.expire(`rt_family:${data.familyId}`, REFRESH_TOKEN_TTL_SECONDS);
 
@@ -174,14 +189,19 @@ export const refreshSession = async (
     }
 };
 
-
-export const logoutSession = async (accessToken?: string, rawRefreshToken?: string) => {
+export const logoutSession = async (
+    accessToken?: string,
+    rawRefreshToken?: string,
+    ctx?: AuditContext
+) => {
+    let loggedOutUserId: number | null = ctx?.userId ?? null;
 
     if (rawRefreshToken) {
         const tokenHash = hashToken(rawRefreshToken);
         const rawData = await redis.get(`rt:${tokenHash}`);
         if (rawData) {
             const data: StoredRefreshToken = JSON.parse(rawData);
+            loggedOutUserId = data.userId;
             await revokeTokenFamily(data.familyId);
         }
     }
@@ -194,6 +214,10 @@ export const logoutSession = async (accessToken?: string, rawRefreshToken?: stri
                 audience: ENV.JWT_AUDIENCE,
             }) as jwt.JwtPayload;
 
+            if (!loggedOutUserId && decoded.id) {
+                loggedOutUserId = Number(decoded.id);
+            }
+
             const nowInSeconds = Math.floor(Date.now() / 1000);
             const remainingSeconds = (decoded.exp || 0) - nowInSeconds;
 
@@ -203,6 +227,13 @@ export const logoutSession = async (accessToken?: string, rawRefreshToken?: stri
         } catch {
         }
     }
+
+    logSecurityEvent({
+        event: "AUTH_LOGOUT",
+        severity: "LOW",
+        ...ctx,
+        userId: loggedOutUserId,
+    });
 };
 
 const createTotpInstance = (email: string, base32Secret: string) => {
@@ -218,12 +249,7 @@ const createTotpInstance = (email: string, base32Secret: string) => {
 
 const getCurrentTotpStep = () => Math.floor(Date.now() / 1000 / TOTP_PERIOD);
 
-
-
-/**
- * @description Register new user
- */
-export const register = async (data: RegisterInput) => {
+export const register = async (data: RegisterInput, ctx?: AuditContext) => {
     const { email, username, password, avatar } = data;
 
     const existingUser = await prisma.user.findUnique({
@@ -234,8 +260,7 @@ export const register = async (data: RegisterInput) => {
         throw new HttpError(409, "Email is already registered");
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const hashedPassword = await hashPassword(password);
 
     const user = await prisma.user.create({
         data: {
@@ -249,27 +274,65 @@ export const register = async (data: RegisterInput) => {
     const { accessToken, refreshToken } = await createSession(user.id, user.email);
     const { password: _, totpSecret: __, ...userWithoutPassword } = user;
 
+    logSecurityEvent({
+        event: "AUTH_REGISTER_SUCCESS",
+        severity: "LOW",
+        ...ctx,
+        userId: user.id,
+    });
+
     return { user: userWithoutPassword, accessToken, refreshToken };
 };
 
-/**
- * @description Authenticate user login
- */
-
-export const login = async (data: LoginInput) => {
+export const login = async (data: LoginInput, ctx?: AuditContext) => {
     const { email, password } = data;
 
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) throw new HttpError(401, "Invalid email or password");
+    if (!user) {
+        await verifyDummyPassword(password);
+        logSecurityEvent({
+            event: "AUTH_LOGIN_FAILED",
+            severity: "MEDIUM",
+            ...ctx,
+            userId: null,
+            reason: "Account not found",
+        });
+        throw new HttpError(401, "Invalid email or password");
+    }
 
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) throw new HttpError(401, "Invalid email or password");
+    const isPasswordValid = await verifyPassword(user.password, password);
+    if (!isPasswordValid) {
+        logSecurityEvent({
+            event: "AUTH_LOGIN_FAILED",
+            severity: "MEDIUM",
+            ...ctx,
+            userId: user.id,
+            reason: "Invalid password",
+        });
+        throw new HttpError(401, "Invalid email or password");
+    }
+
+    if (needsPasswordRehash(user.password)) {
+        const upgradedHash = await hashPassword(password);
+        await prisma.user.update({
+            where: { id: user.id },
+            data: { password: upgradedHash },
+        });
+    }
 
     const { password: _, totpSecret: __, ...safeUser } = user;
 
     if (user.totpEnabled) {
         const mfaTicket = crypto.randomBytes(32).toString("hex");
         await redis.setex(`mfa_ticket:${mfaTicket}`, 300, user.id.toString());
+
+        logSecurityEvent({
+            event: "AUTH_LOGIN_SUCCESS",
+            severity: "LOW",
+            ...ctx,
+            userId: user.id,
+            metadata: { stage: "MFA_PENDING", mfaUsed: true },
+        });
 
         return {
             requires2FA: true as const,
@@ -279,6 +342,14 @@ export const login = async (data: LoginInput) => {
 
     const { accessToken, refreshToken } = await createSession(user.id, user.email);
 
+    logSecurityEvent({
+        event: "AUTH_LOGIN_SUCCESS",
+        severity: "LOW",
+        ...ctx,
+        userId: user.id,
+        metadata: { mfaUsed: false },
+    });
+
     return {
         requires2FA: false as const,
         user: safeUser,
@@ -287,15 +358,17 @@ export const login = async (data: LoginInput) => {
     };
 };
 
-
-/**
- * @description Generate password reset token
- */
-
-
-export const forgotPassword = async (email: string) => {
+export const forgotPassword = async (email: string, ctx?: AuditContext) => {
     const user = await prisma.user.findUnique({
         where: { email },
+    });
+
+    logSecurityEvent({
+        event: "AUTH_PASSWORD_RESET_REQUESTED",
+        severity: "LOW",
+        ...ctx,
+        userId: user?.id ?? null,
+        metadata: { accountMatched: Boolean(user) },
     });
 
     if (!user) {
@@ -308,11 +381,7 @@ export const forgotPassword = async (email: string) => {
     return { devResetToken: resetToken };
 };
 
-/**
- * @description Reset user password with token
- */
-
-export const resetPassword = async (data: ResetPasswordInput) => {
+export const resetPassword = async (data: ResetPasswordInput, ctx?: AuditContext) => {
     const { token, newPassword } = data;
 
     const userId = await redis.getdel(`pwd-reset:${token}`);
@@ -320,8 +389,7 @@ export const resetPassword = async (data: ResetPasswordInput) => {
         throw new HttpError(400, "Invalid or expired password reset token");
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(newPassword, salt);
+    const hashedPassword = await hashPassword(newPassword);
 
     await prisma.user.update({
         where: { id: Number(userId) },
@@ -332,10 +400,15 @@ export const resetPassword = async (data: ResetPasswordInput) => {
     await redis.setex(`user_revoked_at:${userId}`, 15 * 60, nowInSeconds.toString());
     await revokeAllUserSessions(Number(userId));
 
+    logSecurityEvent({
+        event: "AUTH_PASSWORD_RESET_COMPLETED",
+        severity: "MEDIUM",
+        ...ctx,
+        userId: Number(userId),
+    });
 };
 
-
-export const setupTotp = async (userId: number) => {
+export const setupTotp = async (userId: number, ctx?: AuditContext) => {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new HttpError(404, "User not found");
     if (user.totpEnabled) throw new HttpError(400, "2FA is already enabled");
@@ -348,14 +421,24 @@ export const setupTotp = async (userId: number) => {
     const otpauthUri = totp.toString();
     const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri);
 
+    logSecurityEvent({
+        event: "MFA_SETUP_INITIATED",
+        severity: "LOW",
+        ...ctx,
+        userId,
+    });
+
     return {
         qrCodeDataUrl,
         manualEntryKey: secret.base32,
     };
 };
 
-
-export const verifyAndEnableTotp = async (userId: number, code: string) => {
+export const verifyAndEnableTotp = async (
+    userId: number,
+    code: string,
+    ctx?: AuditContext
+) => {
     const pendingSecret = await redis.get(`totp_setup:${userId}`);
     if (!pendingSecret) {
         throw new HttpError(400, "2FA setup expired or not initiated. Please start again.");
@@ -384,10 +467,20 @@ export const verifyAndEnableTotp = async (userId: number, code: string) => {
     });
 
     await redis.del(`totp_setup:${userId}`);
+
+    logSecurityEvent({
+        event: "MFA_ENABLED",
+        severity: "MEDIUM",
+        ...ctx,
+        userId,
+    });
 };
 
-
-export const verifyTotpLogin = async (mfaTicket: string, code: string) => {
+export const verifyTotpLogin = async (
+    mfaTicket: string,
+    code: string,
+    ctx?: AuditContext
+) => {
     const ticketKey = `mfa_ticket:${mfaTicket}`;
     const attemptsKey = `mfa_attempts:${mfaTicket}`;
 
@@ -412,8 +505,23 @@ export const verifyTotpLogin = async (mfaTicket: string, code: string) => {
 
         if (attempts >= 5) {
             await redis.del(ticketKey, attemptsKey);
+            logSecurityEvent({
+                event: "MFA_LOCKED_OUT",
+                severity: "HIGH",
+                ...ctx,
+                userId: user.id,
+                reason: "Exceeded max 2FA verification attempts",
+            });
             throw new HttpError(429, "Too many invalid 2FA codes. Please login again.");
         }
+
+        logSecurityEvent({
+            event: "MFA_VERIFY_FAILED",
+            severity: "MEDIUM",
+            ...ctx,
+            userId: user.id,
+            metadata: { attempt: attempts },
+        });
         throw new HttpError(401, "Invalid 2FA code");
     }
 
@@ -431,6 +539,13 @@ export const verifyTotpLogin = async (mfaTicket: string, code: string) => {
     });
 
     if (updated.count === 0) {
+        logSecurityEvent({
+            event: "MFA_VERIFY_FAILED",
+            severity: "HIGH",
+            ...ctx,
+            userId: user.id,
+            reason: "TOTP replay attempt detected",
+        });
         throw new HttpError(401, "This 2FA code has already been used. Wait for the next code.");
     }
 
@@ -439,20 +554,29 @@ export const verifyTotpLogin = async (mfaTicket: string, code: string) => {
     const { accessToken, refreshToken } = await createSession(user.id, user.email);
     const { password: _, totpSecret: __, ...safeUser } = user;
 
+    logSecurityEvent({
+        event: "MFA_VERIFY_SUCCESS",
+        severity: "LOW",
+        ...ctx,
+        userId: user.id,
+    });
+
     return { user: safeUser, accessToken, refreshToken };
 };
 
-
-
-
-export const disableTotp = async (userId: number, password: string, code: string) => {
+export const disableTotp = async (
+    userId: number,
+    password: string,
+    code: string,
+    ctx?: AuditContext
+) => {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new HttpError(404, "User not found");
     if (!user.totpEnabled || !user.totpSecret) {
         throw new HttpError(400, "2FA is not enabled");
     }
 
-    const isPasswordValid = await bcrypt.compare(password, user.password);
+    const isPasswordValid = await verifyPassword(user.password, password);
     if (!isPasswordValid) throw new HttpError(401, "Invalid password");
 
     const plainSecret = decryptSecret(user.totpSecret);
@@ -467,5 +591,12 @@ export const disableTotp = async (userId: number, password: string, code: string
             totpSecret: null,
             lastTotpStep: null,
         },
+    });
+
+    logSecurityEvent({
+        event: "MFA_DISABLED",
+        severity: "HIGH",
+        ...ctx,
+        userId,
     });
 };

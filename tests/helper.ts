@@ -1,8 +1,8 @@
 import prisma from "../src/config/prisma";
 import jwt from "jsonwebtoken";
-import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { ENV } from "../src/config/env";
+import { hashPassword } from "../src/utils/password";
 
 export const cleanDatabase = async () => {
     await prisma.activityLog.deleteMany();
@@ -18,7 +18,7 @@ export const cleanDatabase = async () => {
 export const createTestUser = async (customEmail?: string, customUsername?: string) => {
     const email = customEmail || `user_${Date.now()}_${Math.random().toString(36).substring(7)}@test.com`;
     const username = customUsername || `user_${Date.now().toString().slice(-4)}`;
-    const hashedPassword = await bcrypt.hash("password123", 10);
+    const hashedPassword = await hashPassword("password123");
 
     const user = await prisma.user.create({
         data: {
